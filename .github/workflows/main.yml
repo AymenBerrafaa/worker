@@ -1,0 +1,50 @@
+name: main
+on:
+  push: { branches: ['job/**'] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/pip
+            ~/.cache/torch/hub
+          key: c1
+      - name: run
+        env:
+          APP_KEY: ${{ secrets.APP_KEY }}
+          A: ${{ secrets.APP_TOKEN }}
+          B: ${{ secrets.APP_URL }}
+          REMOTE: https://github.com/${{ github.repository }}.git
+          JOB: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          MODE: ${{ github.event_name == 'push' && 'a' || 'b' }}
+        run: |
+          pip install -q cryptography > /dev/null
+          w="$RUNNER_TEMP/w"; export OUT="$RUNNER_TEMP/o"; mkdir -p "$w" "$OUT"
+          python3 run.py open data "$w"
+          rc=0; (cd "$w" && env -u APP_KEY bash tools/job.sh "$MODE" > "$OUT/log.txt" 2>&1) || rc=$?
+          python3 run.py pack "$OUT" sealed
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: out, path: sealed/, retention-days: 7, if-no-files-found: ignore }
+  done:
+    needs: run
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - env: { GH_TOKEN: '${{ github.token }}', B: '${{ github.ref_name }}' }
+        run: |
+          [ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$B" --jq .object.sha)" = "$GITHUB_SHA" ] || exit 0
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$B"
